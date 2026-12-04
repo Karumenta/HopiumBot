@@ -136,12 +136,22 @@ GAMES = {
         "trials_category": "Trials Forever",
     },
 }
+# Questi ruoli possono sempre candidarsi, qualunque altro ruolo abbiano.
+APPLICATION_BYPASS_ROLES = ["Admin"]
 ADMIN_CATEGORY_NAME = "ADMIN"
 
 
 def is_game_member(member, game):
     names = set(GAMES[game]["member_roles"]) | set(GLOBAL_MEMBER_ROLES)
     return any(role.name in names for role in member.roles)
+
+
+def has_application_bypass(member):
+    return any(role.name in APPLICATION_BYPASS_ROLES for role in member.roles)
+
+
+def is_blocked_from_applying(member, game):
+    return not has_application_bypass(member) and is_game_member(member, game)
 
 
 def find_category(guild, name):
@@ -890,7 +900,7 @@ class ApplicationView(discord.ui.View):
         # per singola versione avviene alla scelta del percorso.
         guild = interaction.guild
         member = guild.get_member(user.id)
-        if member and all(is_game_member(member, game) for game in GAMES):
+        if member and all(is_blocked_from_applying(member, game) for game in GAMES):
             staff_mentions = await get_staff_mentions(guild)
             await interaction.response.send_message(f"❌ You are already a member and cannot apply again. If you need assistance, please contact {staff_mentions}.", ephemeral=True)
             return
@@ -999,7 +1009,7 @@ class ApplicationPathView(discord.ui.View):
             
             guild = bot.get_guild(self.guild_id)
             member = guild.get_member(self.user_id) if guild else None
-            if member and is_game_member(member, path_id):
+            if member and is_blocked_from_applying(member, path_id):
                 await interaction.response.send_message(f"❌ You already have a {GAMES[path_id]['label']} role. Pick a different version.", ephemeral=True)
                 return
 
@@ -1477,7 +1487,7 @@ async def complete_application(user, app_data):
     # Rename the user to their character name. Chi e' gia' membro dell'altra
     # versione tiene il suo nickname.
     renamed = False
-    if not any(is_game_member(member, g) for g in GAMES):
+    if not has_application_bypass(member) and not any(is_game_member(member, g) for g in GAMES):
         try:
             await member.edit(nick=character_name)
             renamed = True
@@ -4630,7 +4640,7 @@ if __name__ == "__main__":
             if not member:
                 return web.Response(status=404, text="user is not a member of the guild")
 
-            if is_game_member(member, path):
+            if is_blocked_from_applying(member, path):
                 return web.Response(status=409, text="already a member of this game version")
 
             app_data = {
