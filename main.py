@@ -1386,6 +1386,10 @@ async def send_character_reviews(review_channel, app_data):
         return
     
     game = app_data.get('path') if app_data.get('path') in GAMES else 'tbc'
+    # Link e validazione puntano al realm TBC: per le altre versioni, per ora,
+    # il riquadro non avrebbe niente da mostrare.
+    if game != 'tbc':
+        return
 
     # Find all character name questions and their corresponding answers
     character_data = []
@@ -1427,31 +1431,30 @@ async def send_character_reviews(review_channel, app_data):
         )
         
         # Lookup links e validazione puntano al realm TBC (Spineshatter)
-        if game == "tbc":
-            embed.add_field(
-                name="🔗 Warcraft Logs",
-                value=f"[View WCL Profile](https://fresh.warcraftlogs.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
-                inline=True
-            )
-            embed.add_field(
-                name="⚔️ Classic WoW Armory",
-                value=f"[View Armory Profile](https://classicwowarmory.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
-                inline=True
-            )
+        embed.add_field(
+            name="🔗 Warcraft Logs",
+            value=f"[View WCL Profile](https://fresh.warcraftlogs.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
+            inline=True
+        )
+        embed.add_field(
+            name="⚔️ Classic WoW Armory",
+            value=f"[View Armory Profile](https://classicwowarmory.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
+            inline=True
+        )
 
-            character_exists, error_msg = await validate_character_exists(character_name)
-            if not character_exists and error_msg:
-                embed.add_field(
-                    name="⚠️ Validation Status",
-                    value=f"Character validation: {error_msg}",
-                    inline=False
-                )
-            else:
-                embed.add_field(
-                    name="✅ Validation Status",
-                    value="Character found on armory",
-                    inline=False
-                )
+        character_exists, error_msg = await validate_character_exists(character_name)
+        if not character_exists and error_msg:
+            embed.add_field(
+                name="⚠️ Validation Status",
+                value=f"Character validation: {error_msg}",
+                inline=False
+            )
+        else:
+            embed.add_field(
+                name="✅ Validation Status",
+                value="Character found on armory",
+                inline=False
+            )
 
         embed.set_footer(text=f"Question {char_data['question_index']}: {questions[char_data['question_index']-1] if char_data['question_index']-1 < len(questions) else 'Unknown'}")
         
