@@ -72,16 +72,28 @@ intents.members = True  # Enable member intents
 # Branching Application System
 APPLICATION_CONFIG = {
     "intro": {
-        "question": "Welcome to <Hopium>! Please indicate if you want to apply:",
+        "question": "Welcome to <Hopium>! Which version of the game are you applying for?",
         "options": [
-            {"id": "speed_run", "label": "⚡ Speed Run", "description": "Monday 20:00-00:00 ST"},
-            {"id": "none", "label": "❌ None", "description": "I'm not interested"}
+            {"id": "tbc", "label": "TBC", "description": "The Burning Crusade"},
+            {"id": "forever", "label": "Forever", "description": "WoW Forever"},
+            {"id": "none", "label": "None", "description": "I'm not interested"}
         ]
     },
     "paths": {
-        "speed_run": [
-            "[Speedrun] Main character name:",
-            "[Speedrun] Main Class/Spec:",
+        "tbc": [
+            "[TBC] Character name:",
+            "[TBC] Class/Spec:",
+            "What country are you from and how old are you?",
+            "Please tell us a bit about yourself, who are you outside of the game?",
+            "Explain your WoW experience. Include logs of past relevant characters (Classic/SoM//SoD/Retail).",
+            "We expect above-average performance for your class and at least 80% raid attendance. Can you commit to that?",
+            "Why did you choose to apply to <Hopium>?",
+            "Can someone in <Hopium> vouch for you?",
+            "Surprise us! What's something you'd like to tell us, it can be absolutely anything!"
+        ],
+        "forever": [
+            "[Forever] Character name:",
+            "[Forever] Class/Spec:",
             "What country are you from and how old are you?",
             "Please tell us a bit about yourself, who are you outside of the game?",
             "Explain your WoW experience. Include logs of past relevant characters (Classic/SoM//SoD/Retail).",
@@ -95,11 +107,69 @@ APPLICATION_CONFIG = {
 
 # Question indices (0-based) that are optional per path.
 # When the user types 'skip' at any question in the set, all questions in that set are skipped.
-# Nessuna domanda opzionale: l'alt del speedrun e' stato rimosso.
+# Nessuna domanda opzionale al momento.
 OPTIONAL_QUESTIONS = {}
 
 # Legacy support - will be removed after migration
-APPLICATION_QUESTIONS = APPLICATION_CONFIG["paths"]["speed_run"]
+APPLICATION_QUESTIONS = APPLICATION_CONFIG["paths"]["tbc"]
+
+# --- Application separate per versione di gioco ---------------------------
+# Chi ha gia' un ruolo di una versione non puo' candidarsi per QUELLA
+# versione, ma puo' farlo per l'altra. Guild Leader vale per entrambe.
+# La chiave ("tbc"/"forever") e' anche il `path` inviato dal sito.
+GLOBAL_MEMBER_ROLES = ["Guild Leader"]
+GAMES = {
+    "tbc": {
+        "label": "TBC",
+        "member_roles": ["TBC Officer", "TBC Raider", "TBC Trial"],
+        "officer_role": "TBC Officer",
+        "trial_role": "TBC Trial",
+        "applications_category": "Application TBC",
+        "trials_category": "Trials TBC",
+    },
+    "forever": {
+        "label": "Forever",
+        "member_roles": ["Forever Officer", "Forever Raider", "Forever Trial"],
+        "officer_role": "Forever Officer",
+        "trial_role": "Forever Trial",
+        "applications_category": "Application Forever",
+        "trials_category": "Trials Forever",
+    },
+}
+ADMIN_CATEGORY_NAME = "ADMIN"
+
+
+def is_game_member(member, game):
+    names = set(GAMES[game]["member_roles"]) | set(GLOBAL_MEMBER_ROLES)
+    return any(role.name in names for role in member.roles)
+
+
+def find_category(guild, name):
+    # Discord mostra le categorie in maiuscolo: confronto senza distinzione.
+    return next((c for c in guild.categories if c.name.lower() == name.lower()), None)
+
+
+def staff_overwrites(guild, officer_roles):
+    """Nascosto a tutti, visibile a officer indicati, Guild Leader e bot."""
+    overwrites = {
+        guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False)
+    }
+    full = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
+    for role_name in [*officer_roles, *GLOBAL_MEMBER_ROLES]:
+        role = discord.utils.get(guild.roles, name=role_name)
+        if role:
+            overwrites[role] = full
+    if guild.me:
+        overwrites[guild.me] = full
+    return overwrites
+
+
+async def get_or_create_category(guild, name, officer_roles):
+    category = find_category(guild, name)
+    if not category:
+        category = await guild.create_category(name, overwrites=staff_overwrites(guild, officer_roles))
+        print(f"Created '{name}' category")
+    return category
 
 # Old DM-based application flow (Apply button -> active_applications).
 # Applications now go through the website's /application form instead, but
@@ -816,34 +886,15 @@ class ApplicationView(discord.ui.View):
 
         user = interaction.user
 
-        # Check if user already has Trial, Raider, Officer, or Guild Leader role
+        # Blocca solo chi e' gia' membro di tutte le versioni; il controllo
+        # per singola versione avviene alla scelta del percorso.
         guild = interaction.guild
         member = guild.get_member(user.id)
-        if member:
-            trial_role = discord.utils.get(guild.roles, name="Trial")
-            raider_role = discord.utils.get(guild.roles, name="Raider")
-            officer_role = discord.utils.get(guild.roles, name="Officer")
-            guild_leader_role = discord.utils.get(guild.roles, name="Guild Leader")
-            
-            # Get staff mentions
+        if member and all(is_game_member(member, game) for game in GAMES):
             staff_mentions = await get_staff_mentions(guild)
-            
-            if trial_role and trial_role in member.roles:
-                await interaction.response.send_message(f"❌ You already have the **Trial** role and cannot apply again. If you need assistance, please contact {staff_mentions}.", ephemeral=True)
-                return
-            
-            if raider_role and raider_role in member.roles:
-                await interaction.response.send_message(f"❌ You already have the **Raider** role and cannot apply again. If you need assistance, please contact {staff_mentions}.", ephemeral=True)
-                return
-            
-            if officer_role and officer_role in member.roles:
-                await interaction.response.send_message(f"❌ You already have the **Officer** role and cannot apply again. If you need assistance, please contact {staff_mentions}.", ephemeral=True)
-                return
-            
-            if guild_leader_role and guild_leader_role in member.roles:
-                await interaction.response.send_message(f"❌ You already have the **Guild Leader** role and cannot apply again. If you need assistance, please contact {staff_mentions}.", ephemeral=True)
-                return
-        
+            await interaction.response.send_message(f"❌ You are already a member and cannot apply again. If you need assistance, please contact {staff_mentions}.", ephemeral=True)
+            return
+
         # Check if user already has an active application
         if user.id in active_applications:
             await interaction.response.send_message("❌ You already have an active application in progress. Please complete it first or wait for it to expire.", ephemeral=True)
@@ -946,6 +997,12 @@ class ApplicationPathView(discord.ui.View):
                 await interaction.response.edit_message(embed=embed, view=None)
                 return
             
+            guild = bot.get_guild(self.guild_id)
+            member = guild.get_member(self.user_id) if guild else None
+            if member and is_game_member(member, path_id):
+                await interaction.response.send_message(f"❌ You already have a {GAMES[path_id]['label']} role. Pick a different version.", ephemeral=True)
+                return
+
             # Update application data with chosen path
             if self.user_id in active_applications:
                 current_time = asyncio.get_event_loop().time()
@@ -988,27 +1045,28 @@ class ApplicationPathView(discord.ui.View):
 # restart - il bottone si "ricostruisce" da solo leggendo il custom_id, senza
 # bisogno di tenere in memoria l'istanza originale. Registrata una sola volta
 # via bot.add_dynamic_items() subito dopo le classi (vedi sotto).
-REVIEW_ACCEPT_CUSTOM_ID = r'review:accept:(?P<user_id>\d+):(?P<app_channel_id>\d+):(?P<review_channel_id>\d+)'
-REVIEW_DECLINE_CUSTOM_ID = r'review:decline:(?P<user_id>\d+):(?P<app_channel_id>\d+):(?P<review_channel_id>\d+)'
+REVIEW_ACCEPT_CUSTOM_ID = r'review:accept:(?P<user_id>\d+):(?P<app_channel_id>\d+):(?P<review_channel_id>\d+)(?::(?P<game>tbc|forever))?'
+REVIEW_DECLINE_CUSTOM_ID = r'review:decline:(?P<user_id>\d+):(?P<app_channel_id>\d+):(?P<review_channel_id>\d+)(?::(?P<game>tbc|forever))?'
 
 
 class ReviewAcceptButton(discord.ui.DynamicItem[discord.ui.Button], template=REVIEW_ACCEPT_CUSTOM_ID):
-    def __init__(self, user_id: int, app_channel_id: int, review_channel_id: int):
+    def __init__(self, user_id: int, app_channel_id: int, review_channel_id: int, game: str = 'tbc'):
         super().__init__(
             discord.ui.Button(
                 label='Accept',
                 style=discord.ButtonStyle.green,
                 emoji='✅',
-                custom_id=f'review:accept:{user_id}:{app_channel_id}:{review_channel_id}',
+                custom_id=f'review:accept:{user_id}:{app_channel_id}:{review_channel_id}:{game}',
             )
         )
         self.user_id = user_id
         self.app_channel_id = app_channel_id
         self.review_channel_id = review_channel_id
+        self.game = game
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(int(match['user_id']), int(match['app_channel_id']), int(match['review_channel_id']))
+        return cls(int(match['user_id']), int(match['app_channel_id']), int(match['review_channel_id']), match['game'] or 'tbc')
 
     async def callback(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -1020,112 +1078,66 @@ class ReviewAcceptButton(discord.ui.DynamicItem[discord.ui.Button], template=REV
             await interaction.response.send_message("❌ User not found in server.", ephemeral=True)
             return
 
-        character_name = member.display_name
+        config = GAMES[self.game]
+        # Il nome del personaggio si ricava dal canale: il nickname puo' essere
+        # quello dell'altra versione (non viene cambiato a chi e' gia' membro).
+        if application_channel and application_channel.name.startswith("application-"):
+            character_name = application_channel.name.removeprefix("application-").capitalize()
+        else:
+            character_name = member.display_name
 
         try:
-            # Get or create "Trial" role
-            trial_role = discord.utils.get(guild.roles, name="Trial")
+            trial_role = discord.utils.get(guild.roles, name=config["trial_role"])
             if not trial_role:
-                trial_role = await guild.create_role(name="Trial")
-                print("Created 'Trial' role!")
-            
+                trial_role = await guild.create_role(name=config["trial_role"])
+                print(f"Created '{config['trial_role']}' role!")
+
             # Remove "Social" role if user has it
             social_role = discord.utils.get(guild.roles, name="Social")
             if social_role and social_role in member.roles:
                 await member.remove_roles(social_role)
                 print(f"Removed 'Social' role from {member.display_name}")
-            
-            # Give user the Trial role
+
             await member.add_roles(trial_role)
-            
-            # Get or create "Trials" category with proper permissions
-            trials_category = discord.utils.get(guild.categories, name="Trials")
-            if not trials_category:
-                # Set up permissions for Trials category (Officer, Bot, Guild Leader only)
-                overwrites = {
-                    guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False),
-                }
-                
-                # Add permissions for specific roles
-                officer_role = discord.utils.get(guild.roles, name="Officer")
-                guild_leader_role = discord.utils.get(guild.roles, name="Guild Leader")
-                bot_member = guild.me  # The bot itself
-                
-                if officer_role:
-                    overwrites[officer_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-                if guild_leader_role:
-                    overwrites[guild_leader_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-                if bot_member:
-                    overwrites[bot_member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-                
-                trials_category = await guild.create_category("Trials", overwrites=overwrites)
-                print("Created 'Trials' category with Officer/Guild Leader/Bot permissions!")
-            
-            # Rename application channel and move to Trials category
+
+            officers = [config["officer_role"]]
+            trials_category = await get_or_create_category(guild, config["trials_category"], officers)
+
+            # Rename application channel and move to the game's Trials category
             if application_channel:
                 new_channel_name = f"trial-{character_name.lower().replace(' ', '-')}"
-                # When moving to Trials, keep user access for the trial channel
-                trial_overwrites = {
-                    guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False),
-                    member: discord.PermissionOverwrite(read_messages=True, send_messages=True, view_channel=True)
-                }
+                trial_overwrites = staff_overwrites(guild, officers)
+                trial_overwrites[member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, view_channel=True)
                 await application_channel.edit(name=new_channel_name, category=trials_category, overwrites=trial_overwrites)
 
-            # Send acceptance message to application channel
-            if application_channel:
                 accept_embed = discord.Embed(
                     title="🎉 Application Accepted!",
-                    description=f"Congratulations {member.mention}! Your application has been accepted and you've been given the **Trial** role.",
+                    description=f"Congratulations {member.mention}! Your application has been accepted and you've been given the **{config['trial_role']}** role.",
                     color=0x00ff00
                 )
-                accept_embed.add_field(
-                    name="📋 General Information",
-                    value="Just some general info we work on a no sign up based roster, post in ⁠⛔absence if you're going to miss a raid, so i won't roster you for that week, and i try to post the roster around wednesday in ⁠📒raid-assigments and the assignments will be updated before the raid.",
-                    inline=False
-                )
-                #accept_embed.add_field(
-                #    name="🎯 TMB Setup Required",
-                #    value="Please create a character on https://thatsmybis.com/ and add him to the guild from the home page. Once you do it notify us, Thanks!",
-                #    inline=False
-                #)
-                accept_embed.add_field(
-                    name="⚙️ Addons Required",
-                    value="Please make sure you install RCLC lootcouncil before heading into your first raid with us, we use this addon to distribute loot in our raids 🙂",
-                    inline=False
-                )
+                # Queste note parlano dei canali e degli addon TBC.
+                if self.game == "tbc":
+                    accept_embed.add_field(
+                        name="📋 General Information",
+                        value="Just some general info we work on a no sign up based roster, post in ⁠⛔absence if you're going to miss a raid, so i won't roster you for that week, and i try to post the roster around wednesday in ⁠📒raid-assigments and the assignments will be updated before the raid.",
+                        inline=False
+                    )
+                    accept_embed.add_field(
+                        name="⚙️ Addons Required",
+                        value="Please make sure you install RCLC lootcouncil before heading into your first raid with us, we use this addon to distribute loot in our raids 🙂",
+                        inline=False
+                    )
                 await application_channel.send(embed=accept_embed)
-            
+
             # Send confirmation message to interaction BEFORE deleting the review channel
-            await interaction.response.send_message(f"✅ Application accepted! {member.mention} has been given the Trial role and the trial channel has been moved to the Trials category.", ephemeral=False)
-            
-            # Get or create "review-all" channel under Trials category
-            review_all_channel = discord.utils.get(guild.channels, name="review-all")
+            await interaction.response.send_message(f"✅ Application accepted! {member.mention} has been given the {config['trial_role']} role and the trial channel has been moved to {config['trials_category']}.", ephemeral=False)
+
+            # Ogni categoria Trials ha il proprio review-all
+            review_all_channel = discord.utils.get(trials_category.text_channels, name="review-all")
             if not review_all_channel:
-                # Create "review-all" channel with officer/guild leader permissions under Trials category
-                overwrites = {
-                    guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False),
-                }
-                
-                # Add permissions for specific roles
-                officer_role = discord.utils.get(guild.roles, name="Officer")
-                guild_leader_role = discord.utils.get(guild.roles, name="Guild Leader")
-                bot_member = guild.me  # The bot itself
-                
-                if officer_role:
-                    overwrites[officer_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-                if guild_leader_role:
-                    overwrites[guild_leader_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-                if bot_member:
-                    overwrites[bot_member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-                
-                review_all_channel = await guild.create_text_channel("review-all", category=trials_category, overwrites=overwrites)
-                print("Created 'review-all' channel with Officer/Guild Leader/Bot permissions in Trials category!")
-            else:
-                # If review-all channel exists but is not in Trials category, move it there
-                if review_all_channel.category != trials_category:
-                    await review_all_channel.edit(category=trials_category)
-                    print("Moved existing 'review-all' channel to Trials category!")
-            
+                review_all_channel = await guild.create_text_channel("review-all", category=trials_category, overwrites=staff_overwrites(guild, officers))
+                print(f"Created 'review-all' channel in {config['trials_category']}")
+
             # Send confirmation message to review-all channel
             if review_all_channel:
                 confirmation_embed = discord.Embed(
@@ -1140,7 +1152,7 @@ class ReviewAcceptButton(discord.ui.DynamicItem[discord.ui.Button], template=REV
                 )
                 confirmation_embed.add_field(
                     name="⚡ Actions Taken",
-                    value="• Trial role assigned\n• Channel moved to Trials category\n• Review channel deleted",
+                    value=f"• {config['trial_role']} role assigned\n• Channel moved to {config['trials_category']}\n• Review channel deleted",
                     inline=False
                 )
                 await review_all_channel.send(embed=confirmation_embed)
@@ -1165,22 +1177,23 @@ class ReviewAcceptButton(discord.ui.DynamicItem[discord.ui.Button], template=REV
 
 
 class ReviewDeclineButton(discord.ui.DynamicItem[discord.ui.Button], template=REVIEW_DECLINE_CUSTOM_ID):
-    def __init__(self, user_id: int, app_channel_id: int, review_channel_id: int):
+    def __init__(self, user_id: int, app_channel_id: int, review_channel_id: int, game: str = 'tbc'):
         super().__init__(
             discord.ui.Button(
                 label='Decline',
                 style=discord.ButtonStyle.red,
                 emoji='❌',
-                custom_id=f'review:decline:{user_id}:{app_channel_id}:{review_channel_id}',
+                custom_id=f'review:decline:{user_id}:{app_channel_id}:{review_channel_id}:{game}',
             )
         )
         self.user_id = user_id
         self.app_channel_id = app_channel_id
         self.review_channel_id = review_channel_id
+        self.game = game
 
     @classmethod
     async def from_custom_id(cls, interaction, item, match):
-        return cls(int(match['user_id']), int(match['app_channel_id']), int(match['review_channel_id']))
+        return cls(int(match['user_id']), int(match['app_channel_id']), int(match['review_channel_id']), match['game'] or 'tbc')
 
     async def callback(self, interaction: discord.Interaction):
         guild = interaction.guild
@@ -1214,10 +1227,10 @@ class ReviewView(discord.ui.View):
     """Wrapper leggero attorno ai due DynamicItem - serve solo per mandare
     il messaggio iniziale con entrambi i bottoni, tutto lo stato che serve
     dopo un restart vive nel custom_id dei bottoni stessi, non qui."""
-    def __init__(self, user_id: int, application_channel_id: int, review_channel_id: int):
+    def __init__(self, user_id: int, application_channel_id: int, review_channel_id: int, game: str = 'tbc'):
         super().__init__(timeout=None)
-        self.add_item(ReviewAcceptButton(user_id, application_channel_id, review_channel_id))
-        self.add_item(ReviewDeclineButton(user_id, application_channel_id, review_channel_id))
+        self.add_item(ReviewAcceptButton(user_id, application_channel_id, review_channel_id, game))
+        self.add_item(ReviewDeclineButton(user_id, application_channel_id, review_channel_id, game))
 
 
 # Registrazione una tantum a livello di modulo: dice al bot come "ricostruire"
@@ -1362,6 +1375,8 @@ async def send_character_reviews(review_channel, app_data):
     if len(questions) != len(answers):
         return
     
+    game = app_data.get('path') if app_data.get('path') in GAMES else 'tbc'
+
     # Find all character name questions and their corresponding answers
     character_data = []
     
@@ -1369,15 +1384,8 @@ async def send_character_reviews(review_channel, app_data):
         question_lower = question.lower()
         if 'character name' in question_lower:
             # Extract the type of character from the question
-            character_type = "Character"
-            if "[speedrun]" in question.lower():
-                if "main" in question.lower():
-                    character_type = "⚡ Speedrun Main"
-                else:
-                    character_type = "⚡ Speedrun Alt"
-            elif "[chill run]" in question.lower():
-                character_type = "😎 Chill Run"
-            
+            character_type = f"{GAMES[game]['label']} character"
+
             character_data.append({
                 'name': answer.strip(),
                 'type': character_type,
@@ -1408,33 +1416,33 @@ async def send_character_reviews(review_channel, app_data):
             color=0x0099ff
         )
         
-        # Add lookup links
-        embed.add_field(
-            name="🔗 Warcraft Logs",
-            value=f"[View WCL Profile](https://fresh.warcraftlogs.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
-            inline=True
-        )
-        embed.add_field(
-            name="⚔️ Classic WoW Armory",
-            value=f"[View Armory Profile](https://classicwowarmory.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
-            inline=True
-        )
-        
-        # Check if character exists and add validation info
-        character_exists, error_msg = await validate_character_exists(character_name)
-        if not character_exists and error_msg:
+        # Lookup links e validazione puntano al realm TBC (Spineshatter)
+        if game == "tbc":
             embed.add_field(
-                name="⚠️ Validation Status",
-                value=f"Character validation: {error_msg}",
-                inline=False
+                name="🔗 Warcraft Logs",
+                value=f"[View WCL Profile](https://fresh.warcraftlogs.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
+                inline=True
             )
-        else:
             embed.add_field(
-                name="✅ Validation Status",
-                value="Character found on armory",
-                inline=False
+                name="⚔️ Classic WoW Armory",
+                value=f"[View Armory Profile](https://classicwowarmory.com/character/eu/spineshatter/{character_name.replace(' ', '%20')})",
+                inline=True
             )
-        
+
+            character_exists, error_msg = await validate_character_exists(character_name)
+            if not character_exists and error_msg:
+                embed.add_field(
+                    name="⚠️ Validation Status",
+                    value=f"Character validation: {error_msg}",
+                    inline=False
+                )
+            else:
+                embed.add_field(
+                    name="✅ Validation Status",
+                    value="Character found on armory",
+                    inline=False
+                )
+
         embed.set_footer(text=f"Question {char_data['question_index']}: {questions[char_data['question_index']-1] if char_data['question_index']-1 < len(questions) else 'Unknown'}")
         
         await review_channel.send(embed=embed)
@@ -1463,48 +1471,31 @@ async def complete_application(user, app_data):
     # Store the old nickname for comparison
     old_nick = member.display_name
     
-    # Rename the user to their character name
-    try:
-        await member.edit(nick=character_name)
-        print(f"Renamed {user.display_name} to {character_name}")
-    except discord.Forbidden:
-        print(f"Cannot rename {user.display_name} - insufficient permissions")
-    except Exception as e:
-        print(f"Error renaming user: {e}")
+    game = app_data.get('path') if app_data.get('path') in GAMES else 'tbc'
+    config = GAMES[game]
+
+    # Rename the user to their character name. Chi e' gia' membro dell'altra
+    # versione tiene il suo nickname.
+    renamed = False
+    if not any(is_game_member(member, g) for g in GAMES):
+        try:
+            await member.edit(nick=character_name)
+            renamed = True
+            print(f"Renamed {user.display_name} to {character_name}")
+        except discord.Forbidden:
+            print(f"Cannot rename {user.display_name} - insufficient permissions")
+        except Exception as e:
+            print(f"Error renaming user: {e}")
     
-    # Check if "Applications" category exists
-    applications_category = discord.utils.get(guild.categories, name="Applications")
-    
-    if not applications_category:
-        # Set up permissions for Applications category (Officer, Bot, Guild Leader only)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False),
-        }
-        
-        # Add permissions for specific roles
-        officer_role = discord.utils.get(guild.roles, name="Officer")
-        guild_leader_role = discord.utils.get(guild.roles, name="Guild Leader")
-        bot_member = guild.me  # The bot itself
-        
-        if officer_role:
-            overwrites[officer_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        if guild_leader_role:
-            overwrites[guild_leader_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        if bot_member:
-            overwrites[bot_member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        
-        # Create the "Applications" category with permissions
-        applications_category = await guild.create_category("Applications", overwrites=overwrites)
-        print("Created 'Applications' category with Officer/Guild Leader/Bot permissions!")
-    
+    officers = [config["officer_role"]]
+    applications_category = await get_or_create_category(guild, config["applications_category"], officers)
+
     # Create application channel with user access (inherits category permissions + user access)
     application_channel_name = f"application-{character_name.lower().replace(' ', '-')}"
     try:
-        # Set permissions for the application channel (inherits from category + user access)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False),
-            member: discord.PermissionOverwrite(read_messages=True, send_messages=True, view_channel=True)
-        }
+        # Staff della versione + il candidato
+        overwrites = staff_overwrites(guild, officers)
+        overwrites[member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, view_channel=True)
         
         application_channel = await guild.create_text_channel(
             application_channel_name,
@@ -1519,10 +1510,8 @@ async def complete_application(user, app_data):
     # Create review channel (inherits category permissions only)
     review_channel_name = f"review-{character_name.lower().replace(' ', '-')}"
     try:
-        # Set explicit permissions for review channel (deny @everyone, inherit officer/guild leader from category)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False)
-        }
+        # Solo staff della versione
+        overwrites = staff_overwrites(guild, officers)
         
         review_channel = await guild.create_text_channel(
             review_channel_name,
@@ -1575,7 +1564,7 @@ async def complete_application(user, app_data):
         await application_channel.send(embed=embed)
         
         # Send nick change notification if nickname was different
-        if old_nick != character_name:
+        if renamed and old_nick != character_name:
             nick_embed = discord.Embed(
                 title="📝 Nickname Updated",
                 description=f"Your server nickname has been changed from **{old_nick}** to **{character_name}**",
@@ -1597,11 +1586,11 @@ async def complete_application(user, app_data):
         )
         embed.add_field(
             name="⚡ Actions",
-            value="Click **Accept** to give Trial role and move to Trials category\nClick **Decline** to reject and delete this review channel",
+            value=f"Click **Accept** to give the {config['trial_role']} role and move to {config['trials_category']}\nClick **Decline** to reject and delete this review channel",
             inline=False
         )
         
-        view = ReviewView(user.id, application_channel.id if application_channel else 0, review_channel.id)
+        view = ReviewView(user.id, application_channel.id if application_channel else 0, review_channel.id, game)
         await review_channel.send(embed=embed, view=view)
         
         # Send character detail reviews for all characters mentioned in the application
@@ -1915,52 +1904,20 @@ async def setupHopium(ctx):
     msg = await ctx.send("Application message sent with Apply button!")
     setup_messages.append(msg)
     
-    # Check if "ADMIN-BACKEND" category exists
-    admin_category = discord.utils.get(guild.categories, name="ADMIN-BACKEND")
-    
+    officer_roles = [config["officer_role"] for config in GAMES.values()]
+    admin_category = find_category(guild, ADMIN_CATEGORY_NAME)
+
     if not admin_category:
-        # Create the "ADMIN" category with restricted permissions (Officers and Guild Leaders only)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False)
-        }
-        
-        # Add permissions for specific roles
-        officer_role = discord.utils.get(guild.roles, name="Officer")
-        guild_leader_role = discord.utils.get(guild.roles, name="Guild Leader")
-        bot_member = guild.me  # The bot itself
-        
-        if officer_role:
-            overwrites[officer_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        if guild_leader_role:
-            overwrites[guild_leader_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        if bot_member:
-            overwrites[bot_member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        
-        admin_category = await guild.create_category("ADMIN-BACKEND", overwrites=overwrites)
-        msg = await ctx.send("Created 'ADMIN-BACKEND' category!")
+        admin_category = await guild.create_category(ADMIN_CATEGORY_NAME, overwrites=staff_overwrites(guild, officer_roles))
+        msg = await ctx.send("Created 'ADMIN' category!")
         setup_messages.append(msg)
-    
+
     # Check if "HopiumBot" channel exists in the ADMIN category
     hopium_bot_channel = discord.utils.get(admin_category.channels, name="🤖hopiumbot")
     
     if not hopium_bot_channel:
-        # Create the "HopiumBot" channel in the ADMIN category (inherits category permissions)
-        overwrites = {
-            guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False, view_channel=False)
-        }
-        
-        # Add permissions for specific roles
-        officer_role = discord.utils.get(guild.roles, name="Officer")
-        guild_leader_role = discord.utils.get(guild.roles, name="Guild Leader")
-        bot_member = guild.me
-        
-        if officer_role:
-            overwrites[officer_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        if guild_leader_role:
-            overwrites[guild_leader_role] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        if bot_member:
-            overwrites[bot_member] = discord.PermissionOverwrite(read_messages=True, send_messages=True, manage_messages=True, view_channel=True)
-        
+        overwrites = staff_overwrites(guild, officer_roles)
+
         hopium_bot_channel = await guild.create_text_channel("🤖hopiumbot", category=admin_category, overwrites=overwrites)
         msg = await ctx.send("Created 'HopiumBot' channel in the ADMIN category!")
         setup_messages.append(msg)
@@ -4672,6 +4629,9 @@ if __name__ == "__main__":
             member = guild.get_member(user.id)
             if not member:
                 return web.Response(status=404, text="user is not a member of the guild")
+
+            if is_game_member(member, path):
+                return web.Response(status=409, text="already a member of this game version")
 
             app_data = {
                 'guild_id': guild.id,
